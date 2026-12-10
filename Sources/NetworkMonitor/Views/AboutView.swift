@@ -164,12 +164,13 @@ struct AboutView: View {
     private func checkForUpdates() {
         checkStatus = .checking
         
-        guard let url = URL(string: "https://api.github.com/repos/abzgif/mac-network-monitor/releases/latest") else {
+        guard let url = URL(string: "https://github.com/abzgif/mac-network-monitor/releases/latest") else {
             checkStatus = .error("Invalid update URL")
             return
         }
         
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("mac-network-monitor-updater", forHTTPHeaderField: "User-Agent")
         
         URLSession.shared.dataTask(with: request) { data, response, error in
@@ -179,29 +180,35 @@ struct AboutView: View {
                     return
                 }
                 
-                guard let data = data else {
-                    checkStatus = .error("No data received")
+                if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
+                    checkStatus = .error("Update check failed (HTTP \(httpResponse.statusCode))")
                     return
                 }
                 
-                do {
-                    if let json = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
-                       let tagName = json["tag_name"] as? String,
-                       let htmlUrl = json["html_url"] as? String {
-                        
-                        let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-                        let cleanTagName = tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
-                        
-                        if cleanTagName.compare(currentVersion, options: .numeric) == .orderedDescending {
-                            checkStatus = .updateAvailable(version: tagName, url: htmlUrl)
-                        } else {
-                            checkStatus = .upToDate
-                        }
-                    } else {
-                        checkStatus = .error("Failed to parse update info")
-                    }
-                } catch {
-                    checkStatus = .error("Failed to check for updates")
+                var resolvedTag: String?
+                if let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+                   let tagName = json["tag_name"] as? String, !tagName.isEmpty {
+                    resolvedTag = tagName
+                } else if let finalURL = response?.url,
+                          finalURL.path.contains("/releases/tag/"),
+                          !finalURL.lastPathComponent.isEmpty {
+                    resolvedTag = finalURL.lastPathComponent
+                }
+                
+                guard let tagName = resolvedTag else {
+                    checkStatus = .error("Failed to parse update info")
+                    return
+                }
+                
+                let releaseURL = "https://github.com/abzgif/mac-network-monitor/releases/tag/\(tagName)"
+                let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+                let cleanTagName = tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                
+                if cleanTagName.compare(currentVersion, options: .numeric) == .orderedDescending {
+                    checkStatus = .updateAvailable(version: tagName, url: releaseURL)
+                } else {
+                    checkStatus = .upToDate
                 }
             }
         }.resume()
